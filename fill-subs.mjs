@@ -1,127 +1,47 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises"
+import { spawnSync } from "node:child_process"
 
-const MAX_CHARS = Number(process.env.MAX_CHARS ?? 55);
+const MAX_CHARS = Number(process.env.MAX_CHARS ?? 55)
+const LIMIT = Math.max(1, MAX_CHARS - 1) // strictly under MAX_CHARS
 
 // If you want to read paragraph from a file instead of clipboard, set PARAGRAPH_FILE=/path/to/file
-const PARAGRAPH_FILE = process.env.PARAGRAPH_FILE ?? "";
+const PARAGRAPH_FILE = process.env.PARAGRAPH_FILE ?? ""
 
 function readStdin() {
   return new Promise((resolve) => {
-    let data = "";
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (c) => (data += c));
-    process.stdin.on("end", () => resolve(data));
-  });
+    let data = ""
+    process.stdin.setEncoding("utf8")
+    process.stdin.on("data", (c) => (data += c))
+    process.stdin.on("end", () => resolve(data))
+  })
 }
 
 function getClipboardText() {
   // Prefer Wayland
-  let r = spawnSync("wl-paste", ["-n"], { encoding: "utf8" });
-  if (r.status === 0 && r.stdout.trim()) return r.stdout;
+  let r = spawnSync("wl-paste", ["-n"], { encoding: "utf8" })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout
 
   // X11 fallback
-  r = spawnSync("xclip", ["-o", "-selection", "clipboard"], { encoding: "utf8" });
-  if (r.status === 0 && r.stdout.trim()) return r.stdout;
+  r = spawnSync("xclip", ["-o", "-selection", "clipboard"], { encoding: "utf8" })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout
 
-  r = spawnSync("xsel", ["--clipboard", "--output"], { encoding: "utf8" });
-  if (r.status === 0 && r.stdout.trim()) return r.stdout;
+  r = spawnSync("xsel", ["--clipboard", "--output"], { encoding: "utf8" })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout
 
-  return "";
+  return ""
 }
 
 function normalizeParagraph(s) {
-  return s.replace(/\r?\n+/g, " ").replace(/[ \t]+/g, " ").trim();
-}
-
-const CONJ_RE = /\b(and|but|so|because)\b/i;
-
-function splitOnConjunction(s) {
-  // Split BEFORE conjunctions; keep conjunction with the following chunk.
-  // "..., and ..." => ["...,", "and ..."]
-  const out = [];
-  let rest = s;
-
-  while (true) {
-    const m = CONJ_RE.exec(rest);
-    if (!m) break;
-
-    const idx = m.index;
-    if (idx > 0) {
-      const before = rest.slice(0, idx).trimEnd();
-      const after = rest.slice(idx).trimStart();
-      if (before && after) {
-        out.push(before);
-        rest = after;
-        continue;
-      }
-    }
-    break;
-  }
-
-  out.push(rest.trim());
-  return out.filter(Boolean);
-}
-
-function splitOnCommas(s) {
-  // Split AFTER commas/;/:, keep punctuation attached to previous chunk.
-  return s
-    .split(/(?<=[,;:])\s+/)
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
-function buildChunks(paragraph) {
-  // Only the rules you asked for:
-  // 1) split on commas/;/: (after punctuation)
-  // 2) split on conjunctions (before and/but/so/because)
-  return splitOnCommas(paragraph)
-    .flatMap(splitOnConjunction)
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
-function wrapToLines(text, maxChars) {
-  // Greedy wrap on spaces; hard-split long tokens if needed
-  const tokens = text.trim().split(/\s+/).filter(Boolean);
-  const lines = [];
-  let line = "";
-
-  for (const tok of tokens) {
-    const cand = line ? `${line} ${tok}` : tok;
-
-    if (cand.length <= maxChars) {
-      line = cand;
-      continue;
-    }
-
-    if (line) lines.push(line);
-    line = "";
-
-    if (tok.length <= maxChars) {
-      line = tok;
-      continue;
-    }
-
-    let rest = tok;
-    while (rest.length > maxChars) {
-      lines.push(rest.slice(0, maxChars));
-      rest = rest.slice(maxChars);
-    }
-    line = rest;
-  }
-
-  if (line) lines.push(line);
-  return lines;
+  return s.replace(/\r?\n+/g, " ").replace(/[ \t]+/g, " ").trim()
 }
 
 function parseTsvLines(tsv) {
-  const lines = tsv.split(/\r?\n/).filter((l) => l.trim().length);
+  const lines = tsv.split(/\r?\n/).filter((l) => l.trim().length)
   return lines.map((l) => {
-    const cols = l.split("\t");
-    return { raw: l, cols };
-  });
+    const cols = l.split("\t")
+    return { raw: l, cols }
+  })
 }
 
 function isTimestampRow(cols) {
@@ -130,55 +50,189 @@ function isTimestampRow(cols) {
     cols.length >= 3 &&
     /^\d\d:\d\d:\d\d:\d\d$/.test(cols[0] ?? "") &&
     /^\d\d:\d\d:\d\d:\d\d$/.test(cols[1] ?? "")
-  );
+  )
 }
 
-const inputTsv = await readStdin();
-const rows = parseTsvLines(inputTsv);
+const CONJ_RE = /\b(and|but|so|because)\b/i
+const SENT_END = new Set([".", "?", "!"])
+// Tier 2 now includes em dash (—). We also treat "--" as an em dash.
+const CLAUSE_PUNCT = new Set([",", ";", ":", "—"])
 
-let paragraph = "";
+function isWordChar(ch) {
+  return /[A-Za-z0-9_]/.test(ch)
+}
+
+function findRightmostSentenceEnd(window) {
+  for (let i = window.length - 1; i >= 0; i--) {
+    const ch = window[i]
+    if (!SENT_END.has(ch)) continue
+
+    const cut = i + 1
+    const left = window.slice(0, cut).trimEnd()
+    const right = window.slice(cut).trimStart()
+    if (left && right) return cut
+  }
+  return -1
+}
+
+function findRightmostClausePunct(window) {
+  for (let i = window.length - 1; i >= 0; i--) {
+    const ch = window[i]
+
+    // Treat "--" as clause punctuation, cut after it.
+    if (ch === "-" && window[i - 1] === "-") {
+      const cut = i + 1 // include both hyphens
+      const left = window.slice(0, cut).trimEnd()
+      const right = window.slice(cut).trimStart()
+      if (left && right) return cut
+      i-- // skip the other "-"
+      continue
+    }
+
+    if (!CLAUSE_PUNCT.has(ch)) continue
+
+    const cut = i + 1
+    const left = window.slice(0, cut).trimEnd()
+    const right = window.slice(cut).trimStart()
+    if (left && right) return cut
+  }
+  return -1
+}
+
+function findRightmostConjunctionStart(window) {
+  // Find the rightmost conjunction start and cut BEFORE it.
+  let best = -1
+  const re = new RegExp(CONJ_RE.source, "gi")
+  let m
+  while ((m = re.exec(window)) !== null) {
+    const start = m.index
+    const end = start + m[0].length
+
+    const prev = window[start - 1] ?? ""
+    const next = window[end] ?? ""
+
+    // Avoid matching inside words.
+    if ((prev && isWordChar(prev)) || (next && isWordChar(next))) continue
+
+    const left = window.slice(0, start).trimEnd()
+    const right = window.slice(start).trimStart()
+    if (left && right) best = start
+  }
+  return best
+}
+
+function findRightmostSpace(window) {
+  for (let i = window.length - 1; i >= 0; i--) {
+    if (window[i] !== " ") continue
+
+    const cut = i + 1
+    const left = window.slice(0, cut).trimEnd()
+    const right = window.slice(cut).trimStart()
+    if (left && right) return cut
+  }
+  return -1
+}
+
+function findBestCut(window) {
+  // Tier 1: sentence end (.?!), cut after
+  {
+    const cut = findRightmostSentenceEnd(window)
+    if (cut >= 0) return cut
+  }
+
+  // Tier 2: clause punctuation (,;:— or "--"), cut after
+  {
+    const cut = findRightmostClausePunct(window)
+    if (cut >= 0) return cut
+  }
+
+  // Tier 3: conjunction, cut before
+  {
+    const cut = findRightmostConjunctionStart(window)
+    if (cut >= 0) return cut
+  }
+
+  // Tier 4: last space
+  {
+    const cut = findRightmostSpace(window)
+    if (cut >= 0) return cut
+  }
+
+  // Tier 5: hard cut at end of window
+  return window.length
+}
+
+function takeLine(text) {
+  // Returns { line, rest }, where line.length <= LIMIT (strictly under MAX_CHARS)
+  let s = text.trimStart()
+  if (!s) return { line: "", rest: "" }
+
+  if (s.length <= LIMIT) {
+    return { line: s.trimEnd(), rest: "" }
+  }
+
+  // Consider only the next LIMIT characters as our candidate window.
+  // IMPORTANT: Do NOT trim trailing whitespace here, or we can lose a space
+  // at the LIMIT boundary and glue words together (e.g., "stayedlonger").
+  const window = s.slice(0, LIMIT)
+
+  const cut = findBestCut(window)
+
+  const line = window.slice(0, cut).trimEnd()
+  const rest = (window.slice(cut) + s.slice(LIMIT)).trimStart()
+
+  if (!line) {
+    // Safety: avoid empty output lines
+    const hard = s.slice(0, LIMIT)
+    return { line: hard.trimEnd(), rest: s.slice(LIMIT).trimStart() }
+  }
+
+  return { line, rest }
+}
+
+const inputTsv = await readStdin()
+const rows = parseTsvLines(inputTsv)
+
+let paragraph = ""
 if (PARAGRAPH_FILE) {
-  paragraph = normalizeParagraph(await readFile(PARAGRAPH_FILE, "utf8"));
+  paragraph = normalizeParagraph(await readFile(PARAGRAPH_FILE, "utf8"))
 } else {
-  paragraph = normalizeParagraph(getClipboardText());
+  paragraph = normalizeParagraph(getClipboardText())
 }
 
 if (!paragraph) {
   process.stderr.write(
     "No paragraph found. Copy your English paragraph to clipboard (wl-paste/xclip/xsel), then run again.\n"
-  );
-  process.stdout.write(inputTsv);
-  process.exit(0);
+  )
+  process.stdout.write(inputTsv)
+  process.exit(0)
 }
 
-let chunks = buildChunks(paragraph);
+let remaining = paragraph
 
-const outLines = [];
+const outLines = []
 for (const r of rows) {
-  const cols = r.cols;
+  const cols = r.cols
 
   if (!isTimestampRow(cols)) {
-    outLines.push(r.raw);
-    continue;
+    outLines.push(r.raw)
+    continue
   }
 
   // Keep timestamp row as-is (keeps your 1/2/3 marker).
-  outLines.push(r.raw);
+  outLines.push(r.raw)
 
-  const chunk = chunks.shift();
-  if (!chunk) continue;
+  if (!remaining) continue
 
-  // Put this chunk "under" the timestamp row, wrapped to MAX_CHARS.
-  const wrapped = wrapToLines(chunk, MAX_CHARS);
-  for (const line of wrapped) {
-    outLines.push(line);
-  }
+  const { line, rest } = takeLine(remaining)
+  remaining = rest
+
+  if (line) outLines.push(line)
 }
 
-process.stdout.write(outLines.join("\n") + "\n");
+process.stdout.write(outLines.join("\n") + "\n")
 
-if (chunks.length) {
-  process.stderr.write("\nLeftover text (didn't fit in selected timestamps):\n");
-  process.stderr.write(chunks.join(" ") + "\n");
+if (remaining.trim()) {
+  process.stderr.write("\nLeftover text (didn't fit in selected timestamps):\n")
+  process.stderr.write(remaining.trim() + "\n")
 }
-
