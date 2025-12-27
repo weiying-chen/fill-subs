@@ -5,8 +5,12 @@ import { spawnSync } from "node:child_process"
 const MAX_CHARS = Number(process.env.MAX_CHARS ?? 55)
 const LIMIT = Math.max(1, MAX_CHARS - 1) // strictly under MAX_CHARS
 
-// If you want to read paragraph from a file instead of clipboard, set PARAGRAPH_FILE=/path/to/file
+// Optional: bypass clipboard (useful for reproducible tests)
 const PARAGRAPH_FILE = process.env.PARAGRAPH_FILE ?? ""
+
+// Default: allow partial fill (editor-friendly). Overflow is silently ignored.
+// Opt in to printing leftover text with SHOW_OVERFLOW=1 (note: Helix pipe will paste stderr too).
+const SHOW_OVERFLOW = process.env.SHOW_OVERFLOW === "1"
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -55,7 +59,7 @@ function isTimestampRow(cols) {
 
 const CONJ_RE = /\b(and|but|so|because)\b/i
 const SENT_END = new Set([".", "?", "!"])
-// Tier 2 now includes em dash (—). We also treat "--" as an em dash.
+// Tier 2 includes em dash (—). We also treat "--" as an em dash.
 const CLAUSE_PUNCT = new Set([",", ";", ":", "—"])
 
 function isWordChar(ch) {
@@ -232,7 +236,7 @@ for (const r of rows) {
 
 process.stdout.write(outLines.join("\n") + "\n")
 
-if (remaining.trim()) {
+if (remaining.trim() && SHOW_OVERFLOW) {
   process.stderr.write("\nLeftover text (didn't fit in selected timestamps):\n")
   process.stderr.write(remaining.trim() + "\n")
 }
