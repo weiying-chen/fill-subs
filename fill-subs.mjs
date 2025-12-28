@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 
 const MAX_CHARS = Number(process.env.MAX_CHARS ?? 55)
@@ -31,6 +31,17 @@ function getClipboardText() {
   if (r.status === 0 && r.stdout.trim()) return r.stdout
 
   r = spawnSync("xsel", ["--clipboard", "--output"], { encoding: "utf8" })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout
+
+  // Windows fallback (PowerShell)
+  r = spawnSync("pwsh", ["-NoProfile", "-Command", "Get-Clipboard -Raw"], {
+    encoding: "utf8",
+  })
+  if (r.status === 0 && r.stdout.trim()) return r.stdout
+
+  r = spawnSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"], {
+    encoding: "utf8",
+  })
   if (r.status === 0 && r.stdout.trim()) return r.stdout
 
   return ""
@@ -223,7 +234,27 @@ function takeLine(text) {
   return { line, rest }
 }
 
-const inputTsv = await readStdin()
+function parseArgs(argv) {
+  const args = { inputFile: "", outputFile: "" }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === "-i" || a === "--in") {
+      args.inputFile = argv[i + 1] ?? ""
+      i++
+      continue
+    }
+    if (a === "-o" || a === "--out") {
+      args.outputFile = argv[i + 1] ?? ""
+      i++
+      continue
+    }
+  }
+  return args
+}
+
+const { inputFile, outputFile } = parseArgs(process.argv.slice(2))
+
+const inputTsv = inputFile ? await readFile(inputFile, "utf8") : await readStdin()
 const rows = parseTsvLines(inputTsv)
 
 let paragraph = ""
@@ -234,10 +265,15 @@ if (PARAGRAPH_FILE) {
 }
 
 if (!paragraph) {
+  const fallbackOutput = inputTsv
   process.stderr.write(
     "No paragraph found. Copy your English paragraph to clipboard (wl-paste/xclip/xsel), then run again.\n"
   )
-  process.stdout.write(inputTsv)
+  if (outputFile) {
+    await writeFile(outputFile, fallbackOutput)
+  } else {
+    process.stdout.write(fallbackOutput)
+  }
   process.exit(0)
 }
 
@@ -263,7 +299,13 @@ for (const r of rows) {
   if (line) outLines.push(line)
 }
 
-process.stdout.write(outLines.join("\n") + "\n")
+const output = outLines.join("\n") + "\n"
+
+if (outputFile) {
+  await writeFile(outputFile, output)
+} else {
+  process.stdout.write(output)
+}
 
 if (remaining.trim() && SHOW_OVERFLOW) {
   process.stderr.write("\nLeftover text (didn't fit in selected timestamps):\n")
