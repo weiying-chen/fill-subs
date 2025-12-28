@@ -280,7 +280,8 @@ if (!paragraph) {
 let remaining = paragraph
 
 const outLines = []
-for (const r of rows) {
+for (let i = 0; i < rows.length; i++) {
+  const r = rows[i]
   const cols = r.cols
 
   if (!isTimestampRow(cols)) {
@@ -290,6 +291,12 @@ for (const r of rows) {
 
   // Keep timestamp row as-is (keeps your 1/2/3 marker).
   outLines.push(r.raw)
+
+  const next = rows[i + 1]
+  if (next && !isTimestampRow(next.cols)) {
+    // Already has a subtitle line after this timestamp, so don't fill again.
+    continue
+  }
 
   if (!remaining) continue
 
