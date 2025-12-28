@@ -57,6 +57,7 @@ function isTimestampRow(cols) {
   )
 }
 
+const SUBORD_RE = /\b(that)\b/i
 const CONJ_RE = /\b(and|but|so|because)\b/i
 const SENT_END = new Set([".", "?", "!"])
 // Tier 2 includes em dash (—). We also treat "--" as an em dash.
@@ -125,6 +126,28 @@ function findRightmostConjunctionStart(window) {
   return best
 }
 
+function findRightmostSubordinatorStart(window) {
+  // Find the rightmost subordinator start and cut BEFORE it.
+  let best = -1
+  const re = new RegExp(SUBORD_RE.source, "gi")
+  let m
+  while ((m = re.exec(window)) !== null) {
+    const start = m.index
+    const end = start + m[0].length
+
+    const prev = window[start - 1] ?? ""
+    const next = window[end] ?? ""
+
+    // Avoid matching inside words.
+    if ((prev && isWordChar(prev)) || (next && isWordChar(next))) continue
+
+    const left = window.slice(0, start).trimEnd()
+    const right = window.slice(start).trimStart()
+    if (left && right) best = start
+  }
+  return best
+}
+
 function findRightmostSpace(window) {
   for (let i = window.length - 1; i >= 0; i--) {
     if (window[i] !== " ") continue
@@ -150,19 +173,25 @@ function findBestCut(window) {
     if (cut >= 0) return cut
   }
 
-  // Tier 3: conjunction, cut before
+  // Tier 3: subordinator, cut before
+  {
+    const cut = findRightmostSubordinatorStart(window)
+    if (cut >= 0) return cut
+  }
+
+  // Tier 4: conjunction, cut before
   {
     const cut = findRightmostConjunctionStart(window)
     if (cut >= 0) return cut
   }
 
-  // Tier 4: last space
+  // Tier 5: last space
   {
     const cut = findRightmostSpace(window)
     if (cut >= 0) return cut
   }
 
-  // Tier 5: hard cut at end of window
+  // Tier 6: hard cut at end of window
   return window.length
 }
 
