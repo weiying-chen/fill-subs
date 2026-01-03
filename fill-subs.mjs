@@ -2,8 +2,8 @@
 import { readFile, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 
-const MAX_CHARS = Number(process.env.MAX_CHARS ?? 55)
-const LIMIT = Math.max(1, MAX_CHARS - 1) // strictly under MAX_CHARS
+const MAX_LEN = Number(process.env.MAX_LEN ?? process.env.MAX_CHARS ?? 54)
+const LIMIT = Math.max(1, MAX_LEN)
 
 // Optional: bypass clipboard (useful for reproducible tests)
 const PARAGRAPH_FILE = process.env.PARAGRAPH_FILE ?? ""
@@ -68,44 +68,27 @@ function isTimestampRow(cols) {
   )
 }
 
-const SUBORD_RE = /\b(that)\b/i
-const CONJ_RE = /\b(and|but|so|because)\b/i
-const SENT_END = new Set([".", "?", "!"])
-// Tier 2 includes em dash (—). We also treat "--" as an em dash.
-const CLAUSE_PUNCT = new Set([",", ";", ":", "—"])
+const STRONG_PUNCT = new Set([".", "?", "!", ":", "—"])
+const SEMICOLON_PUNCT = new Set([";"])
+const COMMA_PUNCT = new Set([","])
+const CONJ_RE = /\b(and|but|or|so|yet|for|nor)\b/i
+const THAT_RE = /\b(that)\b/i
 
-function isWordChar(ch) {
-  return /[A-Za-z0-9_]/.test(ch)
-}
-
-function findRightmostSentenceEnd(window) {
-  for (let i = window.length - 1; i >= 0; i--) {
-    const ch = window[i]
-    if (!SENT_END.has(ch)) continue
-
-    const cut = i + 1
-    const left = window.slice(0, cut).trimEnd()
-    const right = window.slice(cut).trimStart()
-    if (left && right) return cut
-  }
-  return -1
-}
-
-function findRightmostClausePunct(window) {
+function findRightmostStrongPunct(window) {
   for (let i = window.length - 1; i >= 0; i--) {
     const ch = window[i]
 
-    // Treat "--" as clause punctuation, cut after it.
+    // Treat "--"/"---" as strong punctuation, cut after the run.
     if (ch === "-" && window[i - 1] === "-") {
-      const cut = i + 1 // include both hyphens
+      const cut = i + 1
       const left = window.slice(0, cut).trimEnd()
       const right = window.slice(cut).trimStart()
       if (left && right) return cut
-      i-- // skip the other "-"
+      i--
       continue
     }
 
-    if (!CLAUSE_PUNCT.has(ch)) continue
+    if (!STRONG_PUNCT.has(ch)) continue
 
     const cut = i + 1
     const left = window.slice(0, cut).trimEnd()
@@ -113,6 +96,23 @@ function findRightmostClausePunct(window) {
     if (left && right) return cut
   }
   return -1
+}
+
+function findRightmostPunct(window, punctSet) {
+  for (let i = window.length - 1; i >= 0; i--) {
+    const ch = window[i]
+    if (!punctSet.has(ch)) continue
+
+    const cut = i + 1
+    const left = window.slice(0, cut).trimEnd()
+    const right = window.slice(cut).trimStart()
+    if (left && right) return cut
+  }
+  return -1
+}
+
+function isWordChar(ch) {
+  return /[A-Za-z0-9_]/.test(ch)
 }
 
 function findRightmostConjunctionStart(window) {
@@ -137,10 +137,10 @@ function findRightmostConjunctionStart(window) {
   return best
 }
 
-function findRightmostSubordinatorStart(window) {
-  // Find the rightmost subordinator start and cut BEFORE it.
+function findRightmostThatStart(window) {
+  // Find the rightmost "that" start and cut BEFORE it.
   let best = -1
-  const re = new RegExp(SUBORD_RE.source, "gi")
+  const re = new RegExp(THAT_RE.source, "gi")
   let m
   while ((m = re.exec(window)) !== null) {
     const start = m.index
@@ -159,55 +159,43 @@ function findRightmostSubordinatorStart(window) {
   return best
 }
 
-function findRightmostSpace(window) {
-  for (let i = window.length - 1; i >= 0; i--) {
-    if (window[i] !== " ") continue
-
-    const cut = i + 1
-    const left = window.slice(0, cut).trimEnd()
-    const right = window.slice(cut).trimStart()
-    if (left && right) return cut
-  }
-  return -1
-}
-
 function findBestCut(window) {
-  // Tier 1: sentence end (.?!), cut after
+  // Priority 1: strong punctuation (.?!, "—", ":", or "--/---"), cut after.
   {
-    const cut = findRightmostSentenceEnd(window)
+    const cut = findRightmostStrongPunct(window)
     if (cut >= 0) return cut
   }
 
-  // Tier 2: clause punctuation (,;:— or "--"), cut after
+  // Priority 2: semicolon, cut after.
   {
-    const cut = findRightmostClausePunct(window)
+    const cut = findRightmostPunct(window, SEMICOLON_PUNCT)
     if (cut >= 0) return cut
   }
 
-  // Tier 3: subordinator, cut before
+  // Priority 3: comma, cut after.
   {
-    const cut = findRightmostSubordinatorStart(window)
+    const cut = findRightmostPunct(window, COMMA_PUNCT)
     if (cut >= 0) return cut
   }
 
-  // Tier 4: conjunction, cut before
+  // Priority 4: conjunction, cut before.
   {
     const cut = findRightmostConjunctionStart(window)
     if (cut >= 0) return cut
   }
 
-  // Tier 5: last space
+  // Priority 5: "that", cut before.
   {
-    const cut = findRightmostSpace(window)
+    const cut = findRightmostThatStart(window)
     if (cut >= 0) return cut
   }
 
-  // Tier 6: hard cut at end of window
+  // Fallback: hard cut at end of window.
   return window.length
 }
 
 function takeLine(text) {
-  // Returns { line, rest }, where line.length <= LIMIT (strictly under MAX_CHARS)
+  // Returns { line, rest }, where line.length <= LIMIT (max allowed length)
   let s = text.trimStart()
   if (!s) return { line: "", rest: "" }
 
