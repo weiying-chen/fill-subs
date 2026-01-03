@@ -235,7 +235,7 @@ function takeLine(text) {
 }
 
 function parseArgs(argv) {
-  const args = { inputFile: "", outputFile: "" }
+  const args = { inputFile: "", outputFile: "", inline: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "-i" || a === "--in") {
@@ -248,11 +248,15 @@ function parseArgs(argv) {
       i++
       continue
     }
+    if (a === "--inline") {
+      args.inline = true
+      continue
+    }
   }
   return args
 }
 
-const { inputFile, outputFile } = parseArgs(process.argv.slice(2))
+const { inputFile, outputFile, inline } = parseArgs(process.argv.slice(2))
 
 const inputTsv = inputFile ? await readFile(inputFile, "utf8") : await readStdin()
 const rows = parseTsvLines(inputTsv)
@@ -280,30 +284,55 @@ if (!paragraph) {
 let remaining = paragraph
 
 const outLines = []
-for (let i = 0; i < rows.length; i++) {
-  const r = rows[i]
-  const cols = r.cols
+if (inline) {
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    const cols = r.cols
 
-  if (!isTimestampRow(cols)) {
+    if (!isTimestampRow(cols)) {
+      outLines.push(r.raw)
+      continue
+    }
+
+    // Keep timestamp row as-is (keeps your 1/2/3 marker).
     outLines.push(r.raw)
-    continue
+
+    const next = rows[i + 1]
+    if (next && !isTimestampRow(next.cols)) {
+      // Already has a subtitle line after this timestamp, so don't fill again.
+      continue
+    }
+
+    if (!remaining) continue
+
+    const { line, rest } = takeLine(remaining)
+    remaining = rest
+
+    if (line) outLines.push(line)
+  }
+} else {
+  const prependLines = []
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    const cols = r.cols
+
+    if (!isTimestampRow(cols)) continue
+
+    const next = rows[i + 1]
+    if (next && !isTimestampRow(next.cols)) {
+      // Already has a subtitle line after this timestamp, so don't fill again.
+      continue
+    }
+
+    if (!remaining) continue
+
+    const { line, rest } = takeLine(remaining)
+    remaining = rest
+
+    if (line) prependLines.push(line)
   }
 
-  // Keep timestamp row as-is (keeps your 1/2/3 marker).
-  outLines.push(r.raw)
-
-  const next = rows[i + 1]
-  if (next && !isTimestampRow(next.cols)) {
-    // Already has a subtitle line after this timestamp, so don't fill again.
-    continue
-  }
-
-  if (!remaining) continue
-
-  const { line, rest } = takeLine(remaining)
-  remaining = rest
-
-  if (line) outLines.push(line)
+  outLines.push(...prependLines, ...rows.map((r) => r.raw))
 }
 
 const output = outLines.join("\n") + "\n"
