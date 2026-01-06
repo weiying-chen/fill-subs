@@ -73,6 +73,7 @@ const SEMICOLON_PUNCT = new Set([";"])
 const COMMA_PUNCT = new Set([","])
 const CONJ_RE = /\b(and|but|or|so|yet|for|nor)\b/i
 const THAT_RE = /\b(that)\b/i
+const QUOTE_CHARS = new Set(["\""])
 
 function findRightmostStrongPunct(window) {
   for (let i = window.length - 1; i >= 0; i--) {
@@ -113,6 +114,14 @@ function findRightmostPunct(window, punctSet) {
 
 function isWordChar(ch) {
   return /[A-Za-z0-9_]/.test(ch)
+}
+
+function isQuoteChar(ch) {
+  return QUOTE_CHARS.has(ch)
+}
+
+function isPunctForQuote(ch) {
+  return STRONG_PUNCT.has(ch) || SEMICOLON_PUNCT.has(ch) || COMMA_PUNCT.has(ch) || ch === "-"
 }
 
 function findRightmostConjunctionStart(window) {
@@ -159,6 +168,27 @@ function findRightmostThatStart(window) {
   return best
 }
 
+function findRightmostSpace(window) {
+  for (let i = window.length - 1; i >= 0; i--) {
+    if (window[i] !== " ") continue
+
+    const cut = i + 1
+    const left = window.slice(0, cut).trimEnd()
+    const right = window.slice(cut).trimStart()
+    if (left && right) return cut
+  }
+  return -1
+}
+
+function adjustCutForTrailingQuote(window, cut) {
+  if (cut <= 0) return cut
+  if (!isPunctForQuote(window[cut - 1])) return cut
+
+  let i = cut
+  while (i < window.length && isQuoteChar(window[i])) i++
+  return i
+}
+
 function findBestCut(window) {
   // Priority 1: strong punctuation (.?!, "—", ":", or "--/---"), cut after.
   {
@@ -190,6 +220,12 @@ function findBestCut(window) {
     if (cut >= 0) return cut
   }
 
+  // Priority 6: last space, cut after.
+  {
+    const cut = findRightmostSpace(window)
+    if (cut >= 0) return cut
+  }
+
   // Fallback: hard cut at end of window.
   return window.length
 }
@@ -208,7 +244,7 @@ function takeLine(text) {
   // at the LIMIT boundary and glue words together (e.g., "stayedlonger").
   const window = s.slice(0, LIMIT)
 
-  const cut = findBestCut(window)
+  const cut = adjustCutForTrailingQuote(window, findBestCut(window))
 
   const line = window.slice(0, cut).trimEnd()
   const rest = (window.slice(cut) + s.slice(LIMIT)).trimStart()
